@@ -7,10 +7,11 @@ const std = @import("std");
 const fiber = @import("fiber");
 const ctx = fiber.context;
 
-// Each function gets its own stack: plain arrays here (Task 2 uses mmap).
+// Each function gets its own stack: 4096-byte arrays, as in the brief's pseudo code
+// (Task 2 uses mmap).
 // Global, so they outlive main's frame. align(16) for the ABI.
-var foo_stack: [16 * 1024]u8 align(16) = undefined;
-var goo_stack: [16 * 1024]u8 align(16) = undefined;
+var foo_stack: [4096]u8 align(16) = undefined;
+var goo_stack: [4096]u8 align(16) = undefined;
 
 var foo_ctx: ctx.Context = .{};
 var goo_ctx: ctx.Context = .{};

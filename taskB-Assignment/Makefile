@@ -17,7 +17,7 @@ OUT     := zig-out/bin
 GEN     := .zig-cache/make
 TARGET  := -target x86_64-linux
 
-EXAMPLES := task1_getset task1_stacks task2_fibers task2_data task3_yield task3_prodcons
+EXAMPLES := task1_getset task1_stacks task2_fiber_class task2_getcontext_loop task2_fibers task2_data task3_yield task3_prodcons
 FIBER_SRC   := $(wildcard src/fiber/*.zig) $(CONTEXT)
 MONITOR_SRC := $(wildcard src/monitor/*.zig)
 OPTIONS     := $(GEN)/build_options.zig

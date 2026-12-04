@@ -70,6 +70,12 @@ pub fn getData() ?*anyopaque {
     return s.getData();
 }
 
+// The brief's names for the API (it is given in C++ with snake_case). `spawn`
+// and `yield` are already the same; these are the same functions again.
+pub const do_it = doIt;
+pub const fiber_exit = fiberExit;
+pub const get_data = getData;
+
 /// `get_data` cast to the type you passed in.
 pub fn getDataAs(comptime T: type) ?*T {
     const p = getData() orelse return null;
@@ -100,6 +106,12 @@ pub fn waitFdTimeout(fd: std.os.linux.fd_t, interest: Reactor.Interest, deadline
 pub fn sleep(ns: u64) !void {
     try s.reactor.addTimer(Reactor.nowNs() + ns, s.current.?);
     s.park();
+}
+
+test "the brief's snake_case names are the same functions" {
+    try std.testing.expect(&do_it == &doIt);
+    try std.testing.expect(&fiber_exit == &fiberExit);
+    try std.testing.expect(&get_data == &getData);
 }
 
 test {

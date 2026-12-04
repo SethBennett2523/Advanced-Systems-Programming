@@ -16,6 +16,8 @@ const ContextLib = enum { source, system };
 const examples = [_][]const u8{
     "task1_getset",
     "task1_stacks",
+    "task2_fiber_class",
+    "task2_getcontext_loop",
     "task2_fibers",
     "task2_data",
     "task3_yield",
