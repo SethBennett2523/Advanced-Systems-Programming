@@ -138,20 +138,20 @@ pub fn decodeAnswer(packet: []const u8, id: u16) ResolveError!net.Ip4 {
     return error.NoAnswer;
 }
 
-/// Nameserver used by `resolve`. Read from /etc/resolv.conf on first use;
-/// main sets it at startup so that blocking read happens before any fiber runs.
-pub var nameserver: ?net.Ip4 = null;
-
 /// How long one attempt waits before the query is sent again.
 const attempt_timeout_ns = 2 * std.time.ns_per_s;
 
 /// sendto the nameserver, waitFd(.readable) with deadline, recvfrom, decode.
 /// One retry if the first attempt times out (UDP can drop packets).
 /// Literal IPv4 addresses ("93.184.216.34") are returned without a query.
+///
+/// /etc/resolv.conf is read again on every lookup: connecting or dropping a
+/// VPN rewrites it (the home resolver while the tunnel is up, the local
+/// network's otherwise), and a long-running monitor must follow. It is a
+/// tiny local file, so the (blocking) read costs microseconds.
 pub fn resolve(host: []const u8, deadline_ns: u64) ResolveError!net.Ip4 {
     if (net.parseIp4(host)) |ip| return ip;
-    if (nameserver == null) nameserver = systemNameserver();
-    return resolveVia(nameserver.?, 53, host, deadline_ns);
+    return resolveVia(systemNameserver(), 53, host, deadline_ns);
 }
 
 /// `resolve` against a given server (tests point this at a local fake).

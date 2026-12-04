@@ -46,7 +46,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var app = try setup(arena, init.args);
 
     // Blocking startup work, done before any fiber exists.
-    dns.nameserver = dns.systemNameserver();
     // std.Io is only needed for loading the CA bundle and for the TLS
     // client's bundle lock. The single-threaded implementation never starts
     // a thread, which keeps the "no OS threads" rule.
@@ -117,7 +116,7 @@ fn runCheck(m: *state.Monitor) state.Sample {
         .http => |h| return http_check.check(h, timeout_ns, run_ctx.tls).toSample(at),
         .systemd => |u| {
             const t0 = io.nowNs();
-            const st = systemd.query(u.unit, timeout_ns);
+            const st = systemd.query(u.unit, u.scope, timeout_ns);
             const latency = io.nowNs() - t0;
             const unit = st catch |err| {
                 m.unit = null;
@@ -212,7 +211,7 @@ fn printTargets(w: *std.Io.Writer, app: *const state.App) !void {
         try w.print("{d:>3}  {s:<8}  {s:<40}  ", .{ i, @tagName(m.target), m.label });
         switch (m.target) {
             .http => |h| try w.print("{t} host={s} port={d} path={s}\n", .{ h.scheme, h.host, h.port, h.path }),
-            .systemd => |s| try w.print("unit={s} via {t}\n", .{ s.unit, systemd.backend }),
+            .systemd => |s| try w.print("unit={s} ({t}) via {t}\n", .{ s.unit, s.scope, systemd.backend }),
         }
     }
     try w.writeAll("\n");
@@ -243,5 +242,5 @@ test "printTargets" {
     const text = out.written();
     try std.testing.expect(std.mem.startsWith(u8, text, "fibrewatch: 2 targets from t.txt (interval 30s"));
     try std.testing.expect(std.mem.indexOf(u8, text, "http host=example.org port=8080 path=/health") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "unit=sshd.service via systemctl") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "unit=sshd.service (system) via systemctl") != null);
 }

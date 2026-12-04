@@ -1,0 +1,13 @@
+# Targets for the viva demo (see demo/README.md).
+github.com                          # always up: a public site over HTTPS
+https://status.s2523.com/           # home status page: only reachable on the home network or over the VPN
+http://127.0.0.1:8099/              # the demo service's web page (demo-service-start.sh)
+systemd-user:fibrewatch-demo        # the demo service itself, as a systemd user unit
+
+# Add other targets here, one per line.  Lines starting with '#' are comments and ignored.
+# URL targets are added like this:
+# https://example.com/
+https://uwe.ac.uk/
+# Systemd targets are added like this:
+# systemd-user:my-service
+systemd-user:network-manager

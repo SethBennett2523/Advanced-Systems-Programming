@@ -9,6 +9,10 @@ const std = @import("std");
 const build_options = @import("build_options");
 const History = @import("History.zig");
 const io = @import("io.zig");
+const config = @import("config.zig");
+
+/// The system manager or the user's own (`systemctl --user`).
+pub const Scope = config.SystemdTarget.Scope;
 
 pub const UnitStatus = struct {
     /// active, inactive, failed, activating, deactivating, reloading
@@ -51,10 +55,10 @@ pub const Backend = enum { systemctl, sdbus };
 pub const backend: Backend = if (build_options.sdbus) .sdbus else .systemctl;
 
 /// Must run inside a fiber.
-pub fn query(unit: []const u8, timeout_ns: u64) Error!UnitStatus {
+pub fn query(unit: []const u8, scope: Scope, timeout_ns: u64) Error!UnitStatus {
     return switch (backend) {
-        .systemctl => querySystemctl(unit, timeout_ns),
-        .sdbus => querySdBus(unit, timeout_ns),
+        .systemctl => querySystemctl(unit, scope, timeout_ns),
+        .sdbus => querySdBus(unit, scope, timeout_ns),
     };
 }
 
@@ -73,7 +77,7 @@ const exit_exec_failed = 127;
 
 /// `systemctl show UNIT -p ...` in a child process, its stdout read through
 /// a non-blocking pipe with io.waitFd (so a fiber parks instead of blocking).
-fn querySystemctl(unit: []const u8, timeout_ns: u64) Error!UnitStatus {
+fn querySystemctl(unit: []const u8, scope: Scope, timeout_ns: u64) Error!UnitStatus {
     const linux = std.os.linux;
     const deadline = io.deadlineIn(timeout_ns);
 
@@ -83,9 +87,17 @@ fn querySystemctl(unit: []const u8, timeout_ns: u64) Error!UnitStatus {
     if (unit.len >= unit_z.len) return error.UnitNotFound;
     @memcpy(unit_z[0..unit.len], unit);
     unit_z[unit.len] = 0;
-    const argv = [_:null]?[*:0]const u8{ "systemctl", "show", &unit_z, "-p", properties, "--no-pager" };
-    // LC_ALL=C so values are never localised.
-    const envp = [_:null]?[*:0]const u8{"LC_ALL=C"};
+    const system_argv = [_:null]?[*:0]const u8{ "systemctl", "show", &unit_z, "-p", properties, "--no-pager" };
+    const user_argv = [_:null]?[*:0]const u8{ "systemctl", "--user", "show", &unit_z, "-p", properties, "--no-pager" };
+    const argv: [*:null]const ?[*:0]const u8 = switch (scope) {
+        .system => &system_argv,
+        .user => &user_argv,
+    };
+    // LC_ALL=C so values are never localised. `systemctl --user` finds the
+    // user's manager through XDG_RUNTIME_DIR, normally /run/user/<uid>.
+    var xdg_buf: [64:0]u8 = undefined;
+    const xdg = std.fmt.bufPrintSentinel(&xdg_buf, "XDG_RUNTIME_DIR=/run/user/{d}", .{std.os.linux.getuid()}, 0) catch unreachable;
+    const envp = [_:null]?[*:0]const u8{ "LC_ALL=C", xdg.ptr };
 
     var pipe_fds: [2]linux.fd_t = undefined;
     if (linux.errno(linux.pipe2(&pipe_fds, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.SpawnFailed;
@@ -103,7 +115,7 @@ fn querySystemctl(unit: []const u8, timeout_ns: u64) Error!UnitStatus {
         _ = linux.dup2(pipe_fds[1], 1);
         const devnull = linux.open("/dev/null", .{ .ACCMODE = .WRONLY }, 0);
         if (linux.errno(devnull) == .SUCCESS) _ = linux.dup2(@intCast(devnull), 2);
-        for (systemctl_paths) |path| _ = linux.execve(path, &argv, &envp);
+        for (systemctl_paths) |path| _ = linux.execve(path, argv, &envp);
         linux.exit_group(exit_exec_failed);
     }
     _ = linux.close(pipe_fds[1]); // so we see EOF when the child exits
@@ -233,7 +245,7 @@ const c = if (build_options.sdbus) struct {
     extern "c" fn free(p: ?*anyopaque) void;
 } else struct {};
 
-fn querySdBus(unit: []const u8, timeout_ns: u64) Error!UnitStatus {
+fn querySdBus(unit: []const u8, scope: Scope, timeout_ns: u64) Error!UnitStatus {
     if (!build_options.sdbus) unreachable;
     // TODO(M8, stretch): sd_bus_open_system once (cache it);
     // path = sd_bus_path_encode("/org/freedesktop/systemd1/unit", unit);
@@ -242,6 +254,7 @@ fn querySdBus(unit: []const u8, timeout_ns: u64) Error!UnitStatus {
     // These calls are blocking but local and fast; for full marks use
     // sd_bus_get_fd + waitFd and the async sd_bus_call_method_async.
     _ = c;
+    _ = scope;
     _ = unit;
     _ = timeout_ns;
     return error.BusFailed;
@@ -288,10 +301,10 @@ test "parseShow handles missing keys, timestamps and not-found units" {
 
 test "query a real unit through systemctl" {
     // Needs a systemd host; skip quietly elsewhere (containers, csctcloud without systemctl).
-    const st = query("systemd-journald.service", 5 * std.time.ns_per_s) catch |err| switch (err) {
+    const st = query("systemd-journald.service", .system, 5 * std.time.ns_per_s) catch |err| switch (err) {
         error.SpawnFailed => return error.SkipZigTest,
         else => return err,
     };
     try std.testing.expect(st.active_state.len > 0);
-    try std.testing.expectError(error.UnitNotFound, query("fibrewatch-does-not-exist.service", 5 * std.time.ns_per_s));
+    try std.testing.expectError(error.UnitNotFound, query("fibrewatch-does-not-exist.service", .system, 5 * std.time.ns_per_s));
 }

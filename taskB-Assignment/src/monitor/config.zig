@@ -27,6 +27,22 @@ pub const HttpTarget = struct {
 pub const SystemdTarget = struct {
     /// Always ends in a unit suffix, e.g. "sshd.service".
     unit: []const u8,
+    /// Which systemd manager: the system one (`systemd:`) or the user's own
+    /// (`systemd-user:`, i.e. `systemctl --user`), which needs no root.
+    scope: Scope = .system,
+
+    pub const Scope = enum {
+        system,
+        user,
+
+        /// The prefix used in targets files and labels.
+        pub fn prefix(self: Scope) []const u8 {
+            return switch (self) {
+                .system => "systemd:",
+                .user => "systemd-user:",
+            };
+        }
+    };
 };
 
 pub const Target = union(enum) {
@@ -44,7 +60,7 @@ pub const Target = union(enum) {
                 if (h.port != h.scheme.defaultPort()) w.print(":{d}", .{h.port}) catch {};
                 w.writeAll(h.path) catch {};
             },
-            .systemd => |s| w.print("systemd:{s}", .{s.unit}) catch {},
+            .systemd => |s| w.print("{s}{s}", .{ s.scope.prefix(), s.unit }) catch {},
         }
         return w.buffered();
     }
@@ -112,6 +128,7 @@ fn isHostChar(ch: u8) bool {
 ///   "github.com"                -> https, port 443, path "/"
 ///   "http://host:8080/health"  -> as written
 ///   "systemd:sshd"             -> unit "sshd.service"
+///   "systemd-user:demo"        -> unit "demo.service" of the user's own manager
 /// Inline "#" comments and surrounding whitespace are ignored. A line that is
 /// empty after that is an error here (parseFile skips them before calling).
 /// Strings in the result point into `line` unless a suffix had to be added (then `arena`).
@@ -121,13 +138,8 @@ pub fn parseLine(arena: Allocator, line: []const u8) ParseError!Target {
     // Targets never contain whitespace, so "github.com extra" is a typo.
     if (std.mem.indexOfAny(u8, text, " \t") != null) return error.InvalidTarget;
 
-    if (std.mem.startsWith(u8, text, "systemd:")) {
-        const unit = text["systemd:".len..];
-        if (unit.len == 0 or std.mem.indexOfScalar(u8, unit, '/') != null) return error.InvalidTarget;
-        for (unit_suffixes) |suffix| {
-            if (std.mem.endsWith(u8, unit, suffix)) return .{ .systemd = .{ .unit = unit } };
-        }
-        return .{ .systemd = .{ .unit = try std.fmt.allocPrint(arena, "{s}.service", .{unit}) } };
+    inline for (.{ SystemdTarget.Scope.system, SystemdTarget.Scope.user }) |scope| {
+        if (std.mem.startsWith(u8, text, scope.prefix())) return parseUnit(arena, text[scope.prefix().len..], scope);
     }
 
     var scheme: Scheme = .https;
@@ -154,6 +166,15 @@ pub fn parseLine(arena: Allocator, line: []const u8) ParseError!Target {
     for (host) |ch| if (!isHostChar(ch)) return error.InvalidTarget;
 
     return .{ .http = .{ .scheme = scheme, .host = host, .port = port, .path = path } };
+}
+
+/// "sshd" -> "sshd.service"; a name that already has a unit suffix is kept.
+fn parseUnit(arena: Allocator, unit: []const u8, scope: SystemdTarget.Scope) ParseError!Target {
+    if (unit.len == 0 or std.mem.indexOfScalar(u8, unit, '/') != null) return error.InvalidTarget;
+    for (unit_suffixes) |suffix| {
+        if (std.mem.endsWith(u8, unit, suffix)) return .{ .systemd = .{ .unit = unit, .scope = scope } };
+    }
+    return .{ .systemd = .{ .unit = try std.fmt.allocPrint(arena, "{s}.service", .{unit}), .scope = scope } };
 }
 
 /// Parse the whole file contents: skip blank lines and comments.
@@ -357,4 +378,16 @@ test "parseArgs" {
     try testing.expectError(error.InvalidValue, parseArgs(&.{"--interval=abc"}, null));
     try testing.expectError(error.InvalidValue, parseArgs(&.{"--history=91"}, null));
     try testing.expectError(error.InvalidValue, parseArgs(&.{"--once=yes"}, null));
+}
+
+test "systemd-user targets use the user's manager" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const t = try parseLine(arena.allocator(), "systemd-user:fibrewatch-demo");
+    try testing.expectEqualStrings("fibrewatch-demo.service", t.systemd.unit);
+    try testing.expectEqual(SystemdTarget.Scope.user, t.systemd.scope);
+    try testing.expectEqual(SystemdTarget.Scope.system, (try parseLine(arena.allocator(), "systemd:sshd")).systemd.scope);
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("systemd-user:fibrewatch-demo.service", t.label(&buf));
+    try testing.expectError(error.InvalidTarget, parseLine(arena.allocator(), "systemd-user:"));
 }
