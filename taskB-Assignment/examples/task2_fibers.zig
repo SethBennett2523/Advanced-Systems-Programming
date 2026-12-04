@@ -11,6 +11,6 @@ const fiber = @import("fiber");
 // main: fiber.init(gpa); create f1, f2; s.spawnFiber(&f1); s.spawnFiber(&f2); fiber.doIt();
 
 pub fn main() void {
-    // TODO: implement 
+    // TODO: implement
     std.debug.print("task2_fibers: not implemented yet\n", .{});
 }

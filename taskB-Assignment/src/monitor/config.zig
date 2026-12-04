@@ -108,7 +108,7 @@ fn isHostChar(ch: u8) bool {
     return std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '.' or ch == '_';
 }
 
-/// Parse one line. 
+/// Parse one line.
 ///   "github.com"                -> https, port 443, path "/"
 ///   "http://host:8080/health"  -> as written
 ///   "systemd:sshd"             -> unit "sshd.service"

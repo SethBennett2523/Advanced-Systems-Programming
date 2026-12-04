@@ -53,15 +53,24 @@ pub fn getData(self: *const Fiber) ?*anyopaque {
 
 /// Where `rsp` should start for a fresh fiber whose stack is `stack`.
 /// Stacks grow down, so start at the top, then:
-///   align down to 16, subtract the 128-byte red zone, subtract 8 so that
-///   at function entry (rsp + 8) % 16 == 0, as if a `call` pushed a return address.
+///   1. align down to 16: the System V ABI wants a 16-byte aligned stack;
+///   2. subtract 128: the red zone, 128 bytes below rsp that a function may
+///      use without moving rsp (the brief asks us to leave it free);
+///   3. subtract 8: a normal `call` pushes an 8-byte return address, so at a
+///      function's first instruction (rsp + 8) % 16 == 0. set_context
+///      "returns" into the function instead (push rip; ret), leaving rsp
+///      exactly here, so we fake that pushed address. Get this wrong and
+///      SSE instructions such as `movaps` on the fiber's stack crash.
 pub fn initialStackPointer(stack: []u8) usize {
-    // TODO(M1): implement the three steps above (cast via usize; you can't AND a pointer).
-    _ = stack;
-    @panic("TODO: Fiber.initialStackPointer");
+    // Pointers can't be ANDed, so do the maths on the address as an integer.
+    var sp: usize = @intFromPtr(stack.ptr) + stack.len;
+    sp &= ~@as(usize, 15);
+    sp -= 128;
+    sp -= 8;
+    return sp;
 }
 
-const implemented = false;
+const implemented = true;
 
 test "initialStackPointer gives an ABI-correct entry alignment" {
     if (!implemented) return error.SkipZigTest;
