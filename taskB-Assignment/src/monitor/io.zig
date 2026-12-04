@@ -20,10 +20,6 @@ pub const no_deadline: u64 = std.math.maxInt(u64);
 
 pub const WaitError = error{ Timeout, WaitFailed };
 
-/// When the fiber reactor can't time out a waitFd (see `waitFd`), poll the
-/// fd this often while asleep.
-const fiber_poll_step_ns = 10 * std.time.ns_per_ms;
-
 /// CLOCK_MONOTONIC nanoseconds.
 pub fn nowNs() u64 {
     return fiber.Reactor.nowNs();
@@ -56,16 +52,13 @@ pub fn waitFd(fd: linux.fd_t, interest: Interest, deadline_ns: u64) WaitError!vo
 
     if (deadline_ns == no_deadline) {
         fiber.waitFd(fd, interest) catch return error.WaitFailed;
-        return;
-    }
-    // fiber.waitFd has no deadline, and a fiber parked on a socket that never
-    // becomes ready would sleep forever. Until the reactor supports a
-    // timeout, check the fd and sleep in short steps instead.
-    while (true) {
-        if (try pollOnce(fd, interest, 0)) return;
-        const now = nowNs();
-        if (now >= deadline_ns) return error.Timeout;
-        fiber.sleep(@min(fiber_poll_step_ns, deadline_ns - now)) catch return error.WaitFailed;
+    } else {
+        // Parks until the fd is ready or the deadline passes; the reactor
+        // cancels whichever of the two didn't happen.
+        fiber.waitFdTimeout(fd, interest, deadline_ns) catch |err| return switch (err) {
+            error.Timeout => error.Timeout,
+            error.OutOfMemory => error.WaitFailed,
+        };
     }
 }
 
@@ -119,15 +112,9 @@ pub fn sleep(ns: u64) void {
     }
 }
 
-/// Like fiber.spawnTyped, but with an explicit stack size (fiber.spawnTyped
-/// always uses Fiber.default_stack_size, and TLS needs far more than 16 KiB).
+/// Start `func(ptr)` in a new fiber with a stack of `stack_size` bytes.
 pub fn spawnTyped(comptime T: type, comptime func: fn (*T) void, ptr: *T, stack_size: usize) !void {
-    const Wrapper = struct {
-        fn entry() void {
-            func(fiber.getDataAs(T).?);
-        }
-    };
-    try fiber.s.spawn(Wrapper.entry, ptr, stack_size);
+    try fiber.spawnTypedWithStack(T, func, ptr, stack_size);
 }
 
 test "waitFd times out on a silent socket, succeeds once data arrives" {
@@ -152,4 +139,38 @@ test "sleep" {
     const t0 = nowNs();
     sleep(5 * std.time.ns_per_ms);
     try std.testing.expect(nowNs() - t0 >= 5 * std.time.ns_per_ms);
+}
+
+test "waitFd and sleep park fibers when use_fibers is set" {
+    fiber.init(std.testing.allocator);
+    defer fiber.deinit();
+    use_fibers = true;
+    defer use_fibers = false;
+
+    const T = struct {
+        fds: [2]linux.fd_t,
+        timed_out: bool = false,
+        got: bool = false,
+        fn waiter(t: *@This()) void {
+            waitFd(t.fds[0], .readable, deadlineIn(15 * std.time.ns_per_ms)) catch |err| {
+                t.timed_out = err == error.Timeout;
+            };
+            waitFd(t.fds[0], .readable, deadlineIn(std.time.ns_per_s)) catch return;
+            t.got = true;
+        }
+        fn sender(t: *@This()) void {
+            sleep(30 * std.time.ns_per_ms);
+            _ = linux.write(t.fds[1], "x", 1);
+        }
+    };
+    var t: T = .{ .fds = undefined };
+    try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &t.fds));
+    defer for (t.fds) |fd| {
+        _ = linux.close(fd);
+    };
+    try spawnTyped(T, T.waiter, &t, 64 * 1024);
+    try spawnTyped(T, T.sender, &t, 64 * 1024);
+    fiber.doIt();
+    try std.testing.expect(t.timed_out);
+    try std.testing.expect(t.got);
 }

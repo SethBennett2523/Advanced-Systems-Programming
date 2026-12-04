@@ -41,12 +41,17 @@ pub fn spawn(func: Fiber.EntryFn, data: ?*anyopaque) !void {
 /// Type-safe spawn: `spawnTyped(Counter, countUp, &counter)`. The wrapper
 /// is generated at compile time for each (T, func) pair.
 pub fn spawnTyped(comptime T: type, comptime func: fn (*T) void, ptr: *T) !void {
+    try spawnTypedWithStack(T, func, ptr, Fiber.default_stack_size);
+}
+
+/// spawnTyped with an explicit stack size (the monitor's TLS checks need a big one).
+pub fn spawnTypedWithStack(comptime T: type, comptime func: fn (*T) void, ptr: *T, stack_size: usize) !void {
     const Wrapper = struct {
         fn entry() void {
             func(getDataAs(T).?);
         }
     };
-    try spawn(Wrapper.entry, ptr);
+    try s.spawn(Wrapper.entry, ptr, stack_size);
 }
 
 pub fn doIt() void {
@@ -75,6 +80,20 @@ pub fn getDataAs(comptime T: type) ?*T {
 pub fn waitFd(fd: std.os.linux.fd_t, interest: Reactor.Interest) !void {
     try s.reactor.addFd(fd, interest, s.current.?);
     s.park();
+}
+
+/// Park the current fiber until `fd` is ready or the monotonic clock
+/// reaches `deadline_ns` (Reactor.nowNs), whichever comes first. Both are
+/// registered; when one fires the reactor drops the other.
+pub fn waitFdTimeout(fd: std.os.linux.fd_t, interest: Reactor.Interest, deadline_ns: u64) error{ Timeout, OutOfMemory }!void {
+    const f = s.current.?;
+    try s.reactor.addFd(fd, interest, f);
+    s.reactor.addTimer(deadline_ns, f) catch |err| {
+        s.reactor.removeFiber(f);
+        return err;
+    };
+    s.park();
+    if (f.timed_out) return error.Timeout;
 }
 
 /// Park the current fiber for at least `ns` nanoseconds (Milestone M4).

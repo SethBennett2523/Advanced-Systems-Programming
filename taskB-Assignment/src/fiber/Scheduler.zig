@@ -50,9 +50,24 @@ pub fn spawn(self: *Scheduler, func: Fiber.EntryFn, data: ?*anyopaque, stack_siz
 
 /// Run until every fiber has finished. Calling this from inside a fiber is
 /// undefined (asserted).
+/// Runs ready fibers in order; when none are ready but some are waiting
+/// (on an fd or a timer), blocks in the reactor until one can go on.
+/// Returns only when nothing is ready and nothing is waiting.
 pub fn doIt(self: *Scheduler) void {
     std.debug.assert(self.current == null);
-    while (self.queue.popFront()) |f| self.run(f);
+    while (true) {
+        if (self.queue.popFront()) |f| {
+            self.run(f);
+        } else if (self.reactor.hasWaiters()) {
+            self.reactor.pollOnce(self, wakeFromReactor);
+        } else {
+            return;
+        }
+    }
+}
+
+fn wakeFromReactor(self: *Scheduler, f: *Fiber) void {
+    self.wake(f) catch @panic("out of memory waking a fiber");
 }
 
 /// Switch to `f` until it yields, exits or parks, then tidy up after it.
@@ -98,9 +113,10 @@ pub fn yield(self: *Scheduler) void {
 /// Switch back to the scheduler WITHOUT re-queuing. Something (the reactor)
 /// must later call `wake` or the fiber sleeps forever. Used by Reactor.
 pub fn park(self: *Scheduler) void {
-    // TODO(M4): current.state = .waiting; swap to the scheduler.
-    _ = self;
-    @panic("TODO: Scheduler.park");
+    const f = self.current orelse @panic("park called outside a fiber");
+    f.state = .waiting;
+    ctx.swap_context(&f.context, &self.context);
+    // Back here once the reactor has woken us and doIt has run us again.
 }
 
 /// Make a parked fiber runnable again.

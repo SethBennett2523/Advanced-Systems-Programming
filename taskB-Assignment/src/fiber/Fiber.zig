@@ -23,6 +23,9 @@ stack: []align(std.heap.page_size_min) u8,
 func: EntryFn,
 data: ?*anyopaque,
 state: State = .ready,
+/// Set by the reactor when it wakes this fiber: true if a timer did it
+/// (the timeout of waitFdTimeout), false if the fd became ready.
+timed_out: bool = false,
 /// True when the scheduler allocated this fiber (via `spawn(fn, data)`) and so
 /// must free it after it finishes.
 owned: bool = false,

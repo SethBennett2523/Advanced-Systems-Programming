@@ -46,7 +46,7 @@ pub const TlsConfig = struct {
 const tls_buf_len = std.crypto.tls.Client.min_buffer_len;
 
 /// Socket and TLS record buffers (~66 KiB). Lives on the caller's stack, so
-/// a monitor fiber needs a big stack (main uses 256 KiB).
+/// a monitor fiber needs a big stack (main uses 1 MiB).
 const Buffers = struct {
     sock_read: [tls_buf_len]u8 = undefined,
     sock_write: [tls_buf_len]u8 = undefined,

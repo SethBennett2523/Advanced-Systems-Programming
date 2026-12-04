@@ -15,8 +15,11 @@ const sys = @import("sys.zig");
 const io = @import("io.zig");
 const dns = @import("dns.zig");
 
-/// TLS needs room for record buffers (~66 KiB in http_check) and handshake crypto.
-const check_stack_size = 256 * 1024;
+/// TLS needs room: ~66 KiB of record buffers (http_check.Buffers) plus the
+/// handshake's crypto, whose frames are large in Debug builds. 256 KiB
+/// overflowed into the guard page in a Debug build, so 1 MiB. mmap only
+/// backs pages that are touched, so the unused part costs no memory.
+const check_stack_size = 1024 * 1024;
 /// The accept loop only accepts and spawns.
 const server_stack_size = 32 * 1024;
 
@@ -60,13 +63,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     if (app.options.once) return runOnce(arena, &app);
 
     // ---- normal mode: one fiber per target + the status page server ----
-    // Needs the fiber runtime (src/fiber, Tasks 1-3 + M4 reactor). While it's
-    // still a skeleton the first spawn panics with "TODO: ...".
     io.use_fibers = true;
     var out: std.Io.Writer.Allocating = .init(arena);
     try printTargets(&out.writer, &app);
-    try out.writer.print("Status page on http://localhost:{d}/ (JSON at /api/status).\n" ++
-        "If this panics with \"TODO: ...\", the fiber runtime isn't finished yet: try --once.\n", .{app.options.port});
+    try out.writer.print("Status page on http://localhost:{d}/ (JSON at /api/status).\n", .{app.options.port});
     sys.writeAllFd(linux.STDOUT_FILENO, out.written());
 
     fiber.init(gpa);
