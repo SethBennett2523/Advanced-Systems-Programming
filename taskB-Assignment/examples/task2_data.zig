@@ -6,11 +6,28 @@
 const std = @import("std");
 const fiber = @import("fiber");
 
-// func1: dp = fiber.getDataAs(i32).?; print dp.*; dp.* += 1; fiberExit
-// func2: print dp.*; fiberExit
-// main: var d: i32 = 10; spawn(func1, &d); spawn(func2, &d); doIt
+fn func1() void {
+    // getDataAs(i32) is get_data with the cast done for us: the pointer we
+    // passed to spawn, as an *i32.
+    const dp = fiber.getDataAs(i32).?;
+    std.debug.print("fiber 1: {d}\n", .{dp.*});
+    dp.* += 1;
+    fiber.fiberExit();
+}
 
-pub fn main() void {
-    // TODO: implement
-    std.debug.print("task2_data: not implemented yet\n", .{});
+fn func2() void {
+    const dp = fiber.getDataAs(i32).?;
+    std.debug.print("fiber 2: {d}\n", .{dp.*});
+    fiber.fiberExit();
+}
+
+pub fn main() !void {
+    fiber.init(std.heap.page_allocator);
+    defer fiber.deinit();
+
+    // Both fibers get a pointer to the same d, so fiber 2 sees fiber 1's change.
+    var d: i32 = 10;
+    try fiber.spawn(func1, &d); // spawn allocates the Fiber; the scheduler frees it
+    try fiber.spawn(func2, &d);
+    fiber.doIt();
 }

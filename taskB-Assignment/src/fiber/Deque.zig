@@ -27,46 +27,62 @@ pub fn Deque(comptime T: type) type {
             return self.len == 0;
         }
 
+        /// `i` steps after `head`, wrapped around the end of `buf`.
+        /// `buf.len` is a power of two, so `& (len - 1)` is the same as `% len`.
+        fn index(self: *const Self, i: usize) usize {
+            return (self.head + i) & (self.buf.len - 1);
+        }
+
+        /// Add at the back (the run queue's normal case: FIFO).
         pub fn pushBack(self: *Self, gpa: Allocator, item: T) Allocator.Error!void {
-            // TODO(M2): grow if full, write at (head + len) wrapped, len += 1.
-            _ = self;
-            _ = gpa;
-            _ = item;
-            @panic("TODO: Deque.pushBack");
+            if (self.len == self.buf.len) try self.grow(gpa);
+            self.buf[self.index(self.len)] = item;
+            self.len += 1;
         }
 
+        /// Add at the front.
         pub fn pushFront(self: *Self, gpa: Allocator, item: T) Allocator.Error!void {
-            // TODO(M2): grow if full, head = (head - 1) wrapped, write, len += 1.
-            _ = self;
-            _ = gpa;
-            _ = item;
-            @panic("TODO: Deque.pushFront");
+            if (self.len == self.buf.len) try self.grow(gpa);
+            // One step back from head: + (len - 1) is "minus one" modulo len.
+            self.head = self.index(self.buf.len - 1);
+            self.buf[self.head] = item;
+            self.len += 1;
         }
 
+        /// Remove from the front; null when empty.
         pub fn popFront(self: *Self) ?T {
-            // TODO(M2): return null when empty, else take buf[head], advance head.
-            _ = self;
-            @panic("TODO: Deque.popFront");
+            if (self.len == 0) return null;
+            const item = self.buf[self.head];
+            self.head = self.index(1);
+            self.len -= 1;
+            return item;
         }
 
+        /// Remove from the back; null when empty.
         pub fn popBack(self: *Self) ?T {
-            // TODO(M2)
-            _ = self;
-            @panic("TODO: Deque.popBack");
+            if (self.len == 0) return null;
+            self.len -= 1;
+            return self.buf[self.index(self.len)];
         }
 
+        /// Double the capacity (4 the first time), copying the elements in
+        /// order so the front ends up at index 0 again.
         fn grow(self: *Self, gpa: Allocator) Allocator.Error!void {
-            // TODO(M2): allocate max(4, 2 * cap), copy the elements in order
-            // starting at head (two memcpy's when wrapped), reset head = 0.
-            _ = self;
-            _ = gpa;
-            @panic("TODO: Deque.grow");
+            const new_cap = @max(4, self.buf.len * 2);
+            const new_buf = try gpa.alloc(T, new_cap);
+            // The live elements may wrap: [head..end) then [0..rest).
+            const first = @min(self.len, self.buf.len - self.head);
+            @memcpy(new_buf[0..first], self.buf[self.head..][0..first]);
+            @memcpy(new_buf[first..self.len], self.buf[0 .. self.len - first]);
+            if (self.buf.len != 0) gpa.free(self.buf);
+            self.buf = new_buf;
+            self.head = 0;
         }
     };
 }
 
 const testing = std.testing;
-const implemented = false; // flip to true once the TODOs above are done
+const implemented = true;
 
 test "Deque is FIFO via pushBack/popFront" {
     if (!implemented) return error.SkipZigTest;
@@ -89,4 +105,12 @@ test "Deque survives wrap-around while growing" {
     try testing.expectEqual(@as(?u32, 0), q.popFront());
     for (2..20) |i| try testing.expectEqual(@as(?u32, @intCast(i)), q.popFront());
     try testing.expect(q.isEmpty());
+}
+
+test "Deque works as a stack via pushBack/popBack" {
+    var q: Deque(u8) = .empty;
+    defer q.deinit(testing.allocator);
+    for ("abcdef") |c| try q.pushBack(testing.allocator, c);
+    for ("fedcba") |c| try testing.expectEqual(@as(?u8, c), q.popBack());
+    try testing.expectEqual(@as(?u8, null), q.popBack());
 }

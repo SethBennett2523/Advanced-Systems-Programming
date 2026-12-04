@@ -6,6 +6,7 @@ const ctx = @import("context.zig");
 const Fiber = @import("Fiber.zig");
 const Deque = @import("Deque.zig").Deque;
 const Reactor = @import("Reactor.zig");
+const fiber_root = @import("root.zig");
 
 const Scheduler = @This();
 
@@ -34,32 +35,50 @@ pub fn spawnFiber(self: *Scheduler, f: *Fiber) Allocator.Error!void {
     try self.queue.pushBack(self.gpa, f);
 }
 
-/// Allocate and queue a new fiber (the brief's `spawn(func, data)`).
-/// Safe to call from inside a running fiber.
+/// Allocate and queue a new fiber (the brief's `spawn(func, data)`) with a
+/// stack of `stack_size` bytes. The scheduler owns it and frees it once it
+/// has finished. Safe to call from inside a running fiber: it only pushes
+/// onto the queue.
 pub fn spawn(self: *Scheduler, func: Fiber.EntryFn, data: ?*anyopaque, stack_size: usize) !void {
-    // TODO(M2): create a Fiber on the heap with `owned = true`, then spawnFiber.
-    _ = self;
-    _ = func;
-    _ = data;
-    _ = stack_size;
-    @panic("TODO: Scheduler.spawn");
+    const f = try self.gpa.create(Fiber);
+    errdefer self.gpa.destroy(f);
+    f.* = try Fiber.init(func, data, stack_size, fiber_root.trampoline);
+    errdefer f.deinit();
+    f.owned = true;
+    try self.spawnFiber(f);
 }
 
 /// Run until every fiber has finished. Calling this from inside a fiber is
 /// undefined (asserted).
 pub fn doIt(self: *Scheduler) void {
     std.debug.assert(self.current == null);
-    // TODO
-    //   pop front -> current -> swap_context(&self.context, &f.context)
-    //   back here: free owned+done fibers; if queue empty, poll the reactor.
-    @panic("TODO: Scheduler.doIt");
+    while (self.queue.popFront()) |f| self.run(f);
+}
+
+/// Switch to `f` until it yields, exits or parks, then tidy up after it.
+fn run(self: *Scheduler, f: *Fiber) void {
+    self.current = f;
+    f.state = .running;
+    // Saves where we are into self.context and jumps into the fiber. We come
+    // back here when the fiber switches to self.context (yield/exit/park).
+    ctx.swap_context(&self.context, &f.context);
+    self.current = null;
+
+    // We're on the scheduler's own stack again, so freeing the fiber's
+    // stack is safe now. (A fiber can't free the stack it is running on.)
+    if (f.state == .done and f.owned) {
+        f.deinit();
+        self.gpa.destroy(f);
+    }
 }
 
 /// End the current fiber and return to the scheduler.
 pub fn fiberExit(self: *Scheduler) noreturn {
-    // TODO(M2): mark current done, set_context(&self.context)
-    _ = self;
-    @panic("TODO: Scheduler.fiberExit");
+    const f = self.current orelse @panic("fiberExit called outside a fiber");
+    f.state = .done;
+    // set_context, not swap_context: nothing will ever switch back to this
+    // fiber, so there's no point saving where it is.
+    ctx.set_context(&self.context);
 }
 
 /// Give up the CPU; resume after other ready fibers have had a turn.
@@ -86,13 +105,79 @@ pub fn getData(self: *const Scheduler) ?*anyopaque {
     return if (self.current) |f| f.getData() else null;
 }
 
-const implemented = false;
+const testing = std.testing;
+
+/// Each test fiber appends one character to this log through getData.
+const Log = struct {
+    buf: [16]u8 = undefined,
+    len: usize = 0,
+    fn add(self: *Log, c: u8) void {
+        self.buf[self.len] = c;
+        self.len += 1;
+    }
+    fn get(self: *const Log) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+fn logFiber(comptime c: u8) fn () void {
+    return struct {
+        fn body() void {
+            fiber_root.getDataAs(Log).?.add(c);
+        }
+    }.body;
+}
 
 test "fibers run in spawn order (Task 2)" {
-    if (!implemented) return error.SkipZigTest;
-    // TODO: spawn two fibers that append to a shared log via getData, doIt,
-    // expect log == "12".
+    fiber_root.init(testing.allocator); // testing.allocator fails the test on a leak
+    defer fiber_root.deinit();
+    var log: Log = .{};
+    try fiber_root.spawn(logFiber('1'), &log);
+    try fiber_root.spawn(logFiber('2'), &log);
+    fiber_root.doIt();
+    try testing.expectEqualStrings("12", log.get());
+    try testing.expect(fiber_root.s.queue.isEmpty());
 }
+
+test "a fiber can spawn another, and an explicit fiberExit ends it" {
+    fiber_root.init(testing.allocator);
+    defer fiber_root.deinit();
+    const T = struct {
+        fn parent() void {
+            const log = fiber_root.getDataAs(Log).?;
+            log.add('p');
+            fiber_root.spawn(logFiber('c'), log) catch unreachable;
+            fiber_root.fiberExit();
+            log.add('!'); // never runs
+        }
+    };
+    var log: Log = .{};
+    try fiber_root.spawn(T.parent, &log);
+    try fiber_root.spawn(logFiber('q'), &log);
+    fiber_root.doIt();
+    // The child goes to the back of the queue, after 'q'.
+    try testing.expectEqualStrings("pqc", log.get());
+}
+
+test "a caller-owned fiber via spawnFiber is not freed by the scheduler" {
+    fiber_root.init(testing.allocator);
+    defer fiber_root.deinit();
+    var log: Log = .{};
+    var f = try Fiber.init(logFiber('x'), &log, Fiber.default_stack_size, fiber_root.trampoline);
+    defer f.deinit();
+    try fiber_root.s.spawnFiber(&f);
+    fiber_root.doIt();
+    try testing.expectEqualStrings("x", log.get());
+    try testing.expectEqual(Fiber.State.done, f.state);
+}
+
+test "getData outside a fiber is null" {
+    fiber_root.init(testing.allocator);
+    defer fiber_root.deinit();
+    try testing.expectEqual(@as(?*anyopaque, null), fiber_root.getData());
+}
+
+const implemented = false;
 
 test "yield interleaves fibers (Task 3)" {
     if (!implemented) return error.SkipZigTest;
