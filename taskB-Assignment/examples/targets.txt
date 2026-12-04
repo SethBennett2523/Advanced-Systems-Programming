@@ -1,0 +1,6 @@
+# Targets for the uptime monitor. One per line; '#' starts a comment.
+github.com
+https://www.youtube.com
+http://example.org/
+systemd:sshd.service
+systemd:systemd-journald

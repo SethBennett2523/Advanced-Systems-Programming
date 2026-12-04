@@ -1,0 +1,8 @@
+zig-out/
+.zig-cache/
+zig-cache/
+result
+result-*
+.direnv/
+ct_lib/.idea/
+*.tar.gz
