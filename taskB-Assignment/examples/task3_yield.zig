@@ -7,10 +7,23 @@
 const std = @import("std");
 const fiber = @import("fiber");
 
-// func1: print before; fiber.yield(); print after; fiberExit
-// func2: print "fiber 2"; fiberExit
+fn func1() void {
+    std.debug.print("fiber 1 before\n", .{});
+    // Go to the back of the run queue: fiber 2 runs, then we carry on here.
+    fiber.yield();
+    std.debug.print("fiber 1 after\n", .{});
+    fiber.fiberExit();
+}
 
-pub fn main() void {
-    // TODO: implement
-    std.debug.print("task3_yield: not implemented yet\n", .{});
+fn func2() void {
+    std.debug.print("fiber 2\n", .{});
+    fiber.fiberExit();
+}
+
+pub fn main() !void {
+    fiber.init(std.heap.page_allocator);
+    defer fiber.deinit();
+    try fiber.spawn(func1, null);
+    try fiber.spawn(func2, null);
+    fiber.doIt();
 }

@@ -1,4 +1,4 @@
-//! Round-robin, cooperative scheduler. One per thread (we only have one).
+//! Round-robin, cooperative scheduler.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -82,10 +82,17 @@ pub fn fiberExit(self: *Scheduler) noreturn {
 }
 
 /// Give up the CPU; resume after other ready fibers have had a turn.
+/// Outside a fiber it does nothing.
 pub fn yield(self: *Scheduler) void {
-    // TODO(M3): push current to the back of the queue, swap to the scheduler.
-    _ = self;
-    @panic("TODO: Scheduler.yield");
+    const f = self.current orelse return;
+    // Back of the queue: everyone already waiting runs before we do again.
+    // If the queue can't grow (out of memory) just keep running: skipping a
+    // yield is harmless, losing the fiber would not be.
+    self.queue.pushBack(self.gpa, f) catch return;
+    f.state = .ready;
+    // Save our place in f.context and switch to the scheduler loop. When
+    // doIt pops f again, swap_context "returns" here and the fiber goes on.
+    ctx.swap_context(&f.context, &self.context);
 }
 
 /// Switch back to the scheduler WITHOUT re-queuing. Something (the reactor)
@@ -177,9 +184,46 @@ test "getData outside a fiber is null" {
     try testing.expectEqual(@as(?*anyopaque, null), fiber_root.getData());
 }
 
-const implemented = false;
-
 test "yield interleaves fibers (Task 3)" {
-    if (!implemented) return error.SkipZigTest;
-    // TODO: f1 logs 'a', yields, logs 'c'; f2 logs 'b'. Expect "abc".
+    fiber_root.init(testing.allocator);
+    defer fiber_root.deinit();
+    const T = struct {
+        fn first() void {
+            const log = fiber_root.getDataAs(Log).?;
+            log.add('a');
+            fiber_root.yield();
+            log.add('c');
+            fiber_root.yield();
+            log.add('e');
+        }
+        fn second() void {
+            const log = fiber_root.getDataAs(Log).?;
+            log.add('b');
+            fiber_root.yield();
+            log.add('d');
+        }
+    };
+    var log: Log = .{};
+    try fiber_root.spawn(T.first, &log);
+    try fiber_root.spawn(T.second, &log);
+    fiber_root.doIt();
+    try testing.expectEqualStrings("abcde", log.get());
+}
+
+test "yield with nobody else ready just continues, and outside a fiber does nothing" {
+    fiber_root.init(testing.allocator);
+    defer fiber_root.deinit();
+    fiber_root.yield(); // not in a fiber: no-op
+    var log: Log = .{};
+    try fiber_root.spawn(struct {
+        fn body() void {
+            const l = fiber_root.getDataAs(Log).?;
+            for ("xyz") |c| {
+                l.add(c);
+                fiber_root.yield();
+            }
+        }
+    }.body, &log);
+    fiber_root.doIt();
+    try testing.expectEqualStrings("xyz", log.get());
 }
