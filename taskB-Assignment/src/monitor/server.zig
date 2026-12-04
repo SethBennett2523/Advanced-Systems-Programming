@@ -82,20 +82,19 @@ pub const Server = struct {
 
         var rbuf: [4096]u8 = undefined;
         var sr: net.SocketReader = .init(&sock, &rbuf);
-        const line = sr.interface.takeDelimiterExclusive('\n') catch return;
-        const path = requestPath(std.mem.trimEnd(u8, line, "\r")) orelse {
+        var route_buf: [256]u8 = undefined;
+        const route = readRequest(&sr.interface, &route_buf) catch return;
+        const r = route orelse {
             respond(&sock, "405 Method Not Allowed", "text/plain", "only GET\n");
             return;
         };
-        // Ignore the query string ("/?refresh=1").
-        const route = path[0 .. std.mem.indexOfScalar(u8, path, '?') orelse path.len];
 
         var body: std.Io.Writer.Allocating = .init(self.gpa);
         defer body.deinit();
-        if (std.mem.eql(u8, route, "/")) {
+        if (std.mem.eql(u8, r, "/")) {
             page.renderHtml(&body.writer, self.app) catch return;
             respond(&sock, "200 OK", "text/html; charset=utf-8", body.written());
-        } else if (std.mem.eql(u8, route, "/api/status")) {
+        } else if (std.mem.eql(u8, r, "/api/status")) {
             page.renderJson(&body.writer, self.app) catch return;
             respond(&sock, "200 OK", "application/json", body.written());
         } else {
@@ -103,6 +102,34 @@ pub const Server = struct {
         }
     }
 };
+
+/// Read the request line and the headers after it. Returns the path for a
+/// GET ("/api/status", query string dropped, copied into `route_buf`), or
+/// null for any other method.
+///
+/// The headers are read and thrown away before answering: closing a socket
+/// with unread data in it makes the kernel send a reset (RST) instead of a
+/// normal close, and the browser can lose the response.
+fn readRequest(r: *std.Io.Reader, route_buf: *[256]u8) error{BadRequest}!?[]const u8 {
+    const line = r.takeDelimiterExclusive('\n') catch return error.BadRequest;
+    // Copy the path out now: reading the headers refills the buffer `line` is in.
+    const route: ?[]const u8 = if (requestPath(std.mem.trimEnd(u8, line, "\r"))) |path| blk: {
+        const p = path[0 .. std.mem.indexOfScalar(u8, path, '?') orelse path.len];
+        const n = @min(p.len, route_buf.len);
+        @memcpy(route_buf[0..n], p[0..n]);
+        break :blk route_buf[0..n];
+    } else null;
+    r.toss(1); // the request line's '\n'
+
+    // Headers, up to the blank line that ends them (or until the client stops
+    // sending, or a line is too long for the buffer).
+    while (true) {
+        const h = r.takeDelimiterExclusive('\n') catch break;
+        r.toss(1);
+        if (std.mem.trimEnd(u8, h, "\r").len == 0) break;
+    }
+    return route;
+}
 
 fn respond(sock: *net.Socket, status: []const u8, content_type: []const u8, body: []const u8) void {
     var head: [256]u8 = undefined;
@@ -117,6 +144,17 @@ pub fn requestPath(line: []const u8) ?[]const u8 {
     const method = it.next() orelse return null;
     if (!std.mem.eql(u8, method, "GET")) return null;
     return it.next();
+}
+
+test "readRequest returns the path and consumes the headers" {
+    var buf: [256]u8 = undefined;
+    var r: std.Io.Reader = .fixed("GET /api/status?x=1 HTTP/1.1\r\nHost: x\r\nAccept: */*\r\n\r\nAFTER");
+    try std.testing.expectEqualStrings("/api/status", (try readRequest(&r, &buf)).?);
+    try std.testing.expectEqualStrings("AFTER", r.buffered());
+
+    var post: std.Io.Reader = .fixed("POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+    try std.testing.expectEqual(@as(?[]const u8, null), try readRequest(&post, &buf));
+    try std.testing.expectEqual(@as(usize, 0), post.buffered().len);
 }
 
 test "requestPath" {
@@ -151,7 +189,7 @@ test "handle routes /, /api/status and 404" {
     var srv: Server = .{ .gpa = std.testing.allocator, .app = &app };
 
     var buf: [16 * 1024]u8 = undefined;
-    const html = try roundTrip(&srv, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", &buf);
+    const html = try roundTrip(&srv, "GET / HTTP/1.1\r\nHost: x\r\nUser-Agent: test\r\nAccept: */*\r\n\r\n", &buf);
     try std.testing.expect(std.mem.startsWith(u8, html, "HTTP/1.1 200 OK\r\nContent-Type: text/html"));
     try std.testing.expect(std.mem.indexOf(u8, html, "https://github.com/") != null);
 

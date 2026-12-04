@@ -14,16 +14,13 @@ pub const Deque = @import("Deque.zig").Deque;
 /// The global scheduler. Global because a fiber body has no parameters, so
 /// `fiber_exit`, `yield` and `get_data` need somewhere to find it.
 pub var s: Scheduler = undefined;
-var initialised = false;
 
 pub fn init(gpa: std.mem.Allocator) void {
     s = Scheduler.init(gpa);
-    initialised = true;
 }
 
 pub fn deinit() void {
     s.deinit();
-    initialised = false;
 }
 
 /// Entry point every fiber's `rip` starts at. Calls the user's function,

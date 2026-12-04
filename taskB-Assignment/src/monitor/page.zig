@@ -28,7 +28,7 @@ pub fn renderHtml(w: *Io.Writer, app: *const state.App) Error!void {
         \\.badge.up{{background:#1f8a4c}}.badge.down{{background:#c62f2f}}.badge.pending{{background:#8a9099}}
         \\.bar{{display:flex;gap:2px;height:1.4rem}}
         \\.bar span{{flex:1;min-width:3px;max-width:8px;border-radius:2px}}
-        \\.bar .u{{background:#2fb36a}}.bar .d{{background:#e0483e}}
+        \\.bar .u{{background:#2fb36a}}.bar .d{{background:#e0483e}}.bar .empty{{background:#e3e5e8}}
         \\.num{{text-align:right;white-space:nowrap}}.muted{{color:#8a9099}}
         \\</style></head><body><h1>fibrewatch</h1>
         \\<p class="muted">Checking {d} targets every {d}s. Newest sample on the right.</p>
@@ -59,6 +59,9 @@ fn renderRow(w: *Io.Writer, app: *const state.App, m: *const state.Monitor) Erro
 
     try w.writeAll("</td><td><div class=\"bar\">");
     const first = shownFrom(h, app.options.history);
+    // Grey placeholders for checks that haven't happened yet, so the bar is
+    // always `--history` slots long and new samples fill it from the right.
+    for (h.len - first..app.options.history) |_| try w.writeAll("<span class=\"empty\" title=\"no data yet\"></span>");
     for (first..h.len) |i| {
         const s = h.get(i);
         try w.print("<span class=\"{s}\" title=\"", .{if (s.up) "u" else "d"});
@@ -264,7 +267,13 @@ test "renderHtml escapes labels and shows rows" {
     try testing.expect(std.mem.indexOf(u8, html, "66.67%") != null);
     try testing.expect(std.mem.indexOf(u8, html, "2.0 ms") != null);
     // --history 2: only the newest two samples are drawn.
-    try testing.expectEqual(@as(usize, 2), std.mem.count(u8, html, "<span class=\"u\"") + std.mem.count(u8, html, "<span class=\"d\""));
+    // Every bar is exactly `history` (2) cells: the HTTP row has 3 samples, so
+    // it shows its newest 2 and no empty cells; the systemd row has none yet,
+    // so it is 2 empty cells. 2 rows x 2 cells = 4 cells in all.
+    const empty = std.mem.count(u8, html, "<span class=\"empty\"");
+    const filled = std.mem.count(u8, html, "<span class=\"u\"") + std.mem.count(u8, html, "<span class=\"d\"");
+    try testing.expectEqual(@as(usize, 2), empty);
+    try testing.expectEqual(@as(usize, 4), empty + filled);
     try testing.expect(std.mem.indexOf(u8, html, "title=\"1970-01-01 00:02:00 UTC &#183; timeout\"") != null);
     try testing.expect(std.mem.indexOf(u8, html, "active (running) &#183; PID 812 &#183; 1 restart &#183; 2.0 MiB") != null);
     try testing.expect(std.mem.endsWith(u8, html, "</html>\n"));
@@ -275,4 +284,21 @@ test "writeHtmlEscaped" {
     var w: Io.Writer = .fixed(&buf);
     try writeHtmlEscaped(&w, "a<b>&\"c'");
     try testing.expectEqualStrings("a&lt;b&gt;&amp;&quot;c&#39;", w.buffered());
+}
+
+test "a bar with k of N samples has N cells, N - k of them empty" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const targets = try arena.allocator().dupe(config.Target, &.{.{ .systemd = .{ .unit = "x.service" } }});
+    var app = try state.App.init(arena.allocator(), .{ .history = 10 }, targets);
+    for (0..3) |i| app.monitors[0].history.push(.{ .at_unix = @intCast(i), .up = true, .latency_ns = 1 });
+
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try renderHtml(&aw.writer, &app);
+    const html = aw.written();
+    try testing.expectEqual(@as(usize, 7), std.mem.count(u8, html, "<span class=\"empty\""));
+    try testing.expectEqual(@as(usize, 3), std.mem.count(u8, html, "<span class=\"u\""));
+    // Empty cells come first (left), the samples after them (right).
+    try testing.expect(std.mem.lastIndexOf(u8, html, "class=\"empty\"").? < std.mem.indexOf(u8, html, "class=\"u\"").?);
 }
